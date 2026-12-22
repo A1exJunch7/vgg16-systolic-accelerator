@@ -1,0 +1,142 @@
+ECE 284 Project - Part 1 +alpha: Zero-Skip FPGA Mapping Summary (Vectorless)
+==============================================================================
+
+Source reports : part1/quartus/skipzero/output_files/corelet.{map,fit,sta,pow}.rpt
+Run            : Sun Nov 29 2026, 22:51-22:57 (one full compile)
+Project files  : part1/quartus/skipzero/corelet.qpf / corelet.qsf
+Compared with  : part1/quartus/baseline_summary.txt (baseline, zero_skip = 0)
+
+
+1. Setup
+--------
+  Everything matches the baseline except the zero_skip parameter:
+    Device / tool   : EP4CGX150DF31I7AD, Quartus Prime 19.1.0 Lite
+    Top level       : corelet (SRAMs not mapped)
+    Clock           : 10 ns / 100 MHz (part1/tb/corelet.sdc)
+    Virtual pins    : auto_wr, auto_addr[10:0]; all other 453 ports are physical pins
+    Power           : 20% default input I/O toggle rate, vectorless estimation
+  Difference        : zero_skip = 1. The map report shows zero_skip = 1 on all
+                      74 parameter tables that list it: corelet, mac_array, every
+                      mac_row and every mac_tile.
+
+  REPRODUCIBILITY NOTE: this run's zero_skip was set by temporarily editing the
+  default in part1/rtl/corelet.v (since reverted to 0). As of commit 1012228,
+  part1/quartus/skipzero/corelet.qsf sets it instead:
+      set_parameter -name zero_skip 1
+  so a fresh recompile of the skipzero project reproduces this build.
+
+
+2. What zero-skip adds in hardware
+----------------------------------
+  Each PE (mac_tile) gets:
+  - a 1-bit zero flag register (z_q) that travels east with the activation
+  - a hold on a_q, so the multiplier inputs do not toggle when the activation is 0
+  - a bypass mux on the psum output (out_s = z_q ? c_q : mac_out)
+  On the FPGA, the hold is a register clock enable. This is the FPGA-friendly
+  form of clock gating.
+
+
+3. Results vs. baseline
+-----------------------
+                                     Baseline        Zero-skip       Change
+  Fmax, slow 1200mV 100C             114.05 MHz      104.38 MHz      -8.5%
+  Fmax, slow 1200mV -40C             127.88 MHz      117.80 MHz      -7.9%
+  Setup slack @ 10 ns (slow 100C)    +1.232 ns       +0.420 ns
+  Hold slack (worst, fast -40C)      +0.168 ns       +0.167 ns
+  Total power (vectorless)           564.22 mW       592.69 mW       +28.47 mW (+5.0%)
+    Core dynamic                     224.00 mW       231.16 mW       +7.16 mW
+    Core static                      120.22 mW       120.31 mW       +0.09 mW
+    I/O                              220.00 mW       241.22 mW       +21.22 mW
+  Logic elements                     17,163 (11%)    17,548 (12%)    +385 (+2.2%)
+    Combinational functions          12,107          12,466          +359
+    Dedicated registers              12,011          12,075          +64  (= 64 z_q flags)
+  Pins                               453 + 12 virt   453 + 12 virt   same
+  M9K / DSP                          0 / 0           0 / 0           same
+
+  Power by block type (block + routing):
+    Combinational cells              71.31 mW        81.63 mW
+    Register cells                   83.91 mW        87.13 mW
+    Clock control (clk)              59.18 mW        53.22 mW
+    I/O                              222.07 mW       242.86 mW
+
+  Power by module (block + routing):
+    mac_array                        44.56 mW        48.85 mW
+    ofifo                            47.57 mW        48.54 mW
+    l0                               22.27 mW        22.71 mW
+    SFU                               6.08 mW         5.90 mW
+
+  Utilization by module (LEs / registers):
+    mac_array                        3,594 / 1,448   3,949 / 1,512   +355 LEs, +64 regs
+    l0                               3,134 / 2,168   3,167 / 2,168   (placement noise)
+    ofifo                            8,893 / 8,255   8,893 / 8,255   same
+    SFU                                258 / 129       258 / 129     same
+
+  Supply currents: VCCINT 351.27 mA (baseline 342.93), VCCIO 32.16 mA (baseline 24.51)
+
+
+4. Timing
+---------
+  Critical path (slow 100C, slack +0.420 ns at 10 ns):
+    mac_array|mac_row[8]|mac_tile[col 4]|a_q[2]
+      -> ofifo|fifo_depth64[col 3]|q29[15]
+  It still starts in a bottom-row PE and ends in an OFIFO register. The new
+  bypass mux on each PE's psum output adds one LUT level to this
+  register-to-register path, which explains most of the drop from 114 to
+  104 MHz. The 100 MHz constraint is still met at every corner.
+
+
+5. Why vectorless power goes UP (and why that is expected)
+----------------------------------------------------------
+  Zero-skip saves power only when activations are actually zero. Vectorless
+  estimation never sees the data. It drives every input pin at 20%
+  (20 Mtransitions/s at 100 MHz) with probability 0.5, so a 4-bit activation
+  is almost never 0 in the estimate. The skip path is then essentially never
+  taken, and the report charges the extra logic without crediting the savings:
+  - Core dynamic +7.16 mW: the 64 flag registers, the clock-enable logic and
+    the 64 x 16-bit bypass muxes, all toggling at the vectorless rates.
+  - I/O +21.22 mW: vectorless propagation through the new bypass mux raises the
+    estimated toggle rate on pmem_d from an average of 29.6 to 46.5
+    Mtransitions/s, and on ofifo_valid from 111.4 to 148.3. Every pmem_d bit
+    drives a physical output pin, so I/O power rises. This is an artifact of the
+    estimate: with real data, a skipped PE passes its north psum straight through
+    unchanged, so pmem_d should toggle the same or less.
+
+  So the vectorless numbers measure the COST of zero-skip (area, Fmax, worst-case
+  power). They cannot measure its BENEFIT. Simulation already shows the benefit
+  on the real Part 1 layer: 83.3% of MACs skipped, multiplier product toggles
+  -52%, a_q toggles -33%, adder toggles -23%, with identical outputs.
+
+
+6. Next step: simulation-based (VCD) power
+------------------------------------------
+  DONE (Nov 30): see skipzero_gatelevel_summary.txt. With gate-level-simulation
+  activity for both builds, zero-skip saves 5.30 mW of core dynamic power (-4.6%)
+  and 4.55 mW in total (-1.3%). The vectorless output_files/corelet.pow.rpt that
+  this summary describes is preserved in commit 96df5e1.
+
+  To capture the data-dependent saving in Quartus, rerun the Power Analyzer for
+  both builds with toggle rates from simulation of the real layer data:
+  - Best: gate-level simulation of the post-fit netlist. Use the EDA Netlist
+    Writer to produce a .vo, simulate it with core_tb, and dump a VCD of the
+    corelet instance.
+  - An RTL VCD from Icarus (core_tb.v dumps core_tb.vcd) is weaker. Quartus can
+    only match signals whose names survive synthesis (ports and most registers).
+    Unmatched nodes fall back to vectorless, so check the Confidence Metric
+    Details table for the fraction taken "from Simulation".
+  - In Power Analyzer Settings -> Input File(s), set the entity/hierarchy path
+    to the corelet instance in the testbench (core_tb|core_instance|
+    corelet_instance), so the VCD names map onto the corelet top level.
+  - Keep the vectorless 20% runs as the Step 5 numbers. The requirement asks for
+    20% input activity, while a VCD run uses the testbench's actual activity.
+    Report the VCD runs as an additional baseline-vs-zero-skip comparison.
+
+
+7. Reported results (zero-skip, vectorless)
+-------------------------------------------
+  Fmax (slow 1200mV 100C corner) : 104.38 MHz   (100 MHz constraint met, +0.420 ns slack)
+  Total power @ 100 MHz, 20% in  : 592.69 mW    (core dynamic 231.16, core static 120.31,
+                                                 I/O 241.22)
+  Area                           : 17,548 LEs (12%), 12,075 registers,
+                                   453 physical pins + 12 virtual, 0 M9K, 0 DSP
+  Cost vs. baseline              : +2.2% LEs, +64 registers, -8.5% Fmax,
+                                   +5.0% vectorless power (an artifact; see Section 5)

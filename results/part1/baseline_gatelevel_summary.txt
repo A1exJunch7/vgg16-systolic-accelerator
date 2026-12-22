@@ -1,0 +1,141 @@
+ECE 284 Project - Part 1: Baseline Power from Gate-Level Simulation
+====================================================================
+
+Source files   : part1/quartus/baseline/output_files/corelet.pow.rpt   (this run)
+                 part1/quartus/baseline/simulation/modelsim/msim_transcript
+                 part1/quartus/baseline/simulation/modelsim/corelet_run_msim_gate_verilog.do
+Run            : Mon Nov 30 2026. ModelSim run ended 00:41; Power Analyzer 00:43
+                 (commit 87f1a2d)
+Compared with  : part1/quartus/baseline_summary.txt (vectorless, 20% input toggle rate)
+
+NOTE (Nov 30, later): output_files/corelet.pow.rpt in baseline/ now holds the
+pipelined-testbench (core_tb_pipe.v) run, and the project's NativeLink
+testbench file is core_tb_pipe.v. The core_tb gate-level report that this
+summary describes is preserved in commit 3e51e1d. See
+pipelined_gatelevel_summary.txt.
+
+NOTE: this run overwrote the vectorless power report in output_files/. The
+vectorless report (564.22 mW) is preserved in git: commit 9bc9ae0,
+part1/quartus/baseline/output_files/corelet.pow.rpt. The netlist is the same
+baseline build. Utilization and Fmax are unchanged (17,163 LEs, 114.05 MHz).
+
+
+1. Setup
+--------
+  Design          : baseline corelet (zero_skip = 0), same project, SDC and virtual
+                    pins as baseline_summary.txt
+  Netlist         : simulation/modelsim/corelet.vo, from the EDA Netlist Writer
+                    (ModelSim, Verilog)
+  Simulator       : ModelSim SE 10.7 via NativeLink (module load modelsim-10.7)
+  Sim type        : zero-delay functional gate-level simulation. No SDF is
+                    annotated, and glitch filtering is on (EDA_ENABLE_GLITCH_FILTERING).
+  Testbench       : part1/tb/core_tb.v, now with a 10 ns clock (#5 half-period,
+                    commit 4e6ec4b)
+                    part1/tb/core_gl.v: core.v without the corelet parameter
+                    override (the netlist has no parameters)
+                    + W_sram_72x32.v, ACT_sram_36x32.v, OP_sram_16x128.v
+                    Testbench instance: core_tb/core_instance/corelet_instance
+  VCD             : simulation/modelsim/corelet.vcd, written by Quartus's
+                    corelet_dump_all_vcd_nodes.tcl (every netlist node)
+                    Power Analyzer input: entity corelet, 0 ns to end of file
+  Workload        : the real Part 1 layer (features[27], 8 -> 8 channels):
+                    SRAM loading, 9 kij weight loads and executions, OFIFO
+                    drain, accumulation + ReLU, verification
+  Sim length      : 20,480 ns = 2,048 clock cycles at 100 MHz
+
+
+2. Gate-level functional verification
+-------------------------------------
+  All 16 output feature-map pixels match out.txt:
+      ############ No error detected ##############
+      ########### Project Completed !! ############
+  The post-fit netlist computes the layer correctly at 100 MHz (zero-delay).
+  ModelSim reported 0 errors and 1 warning. The warning is harmless: core_tb.v's
+  own $dumpfile was ignored because the Quartus VCD script had already opened
+  corelet.vcd.
+
+
+3. Coverage of the simulation data
+----------------------------------
+  Power estimation confidence: HIGH ("user provided sufficient toggle rate data")
+
+  Confidence Metric Details:
+    Toggle rate from simulation : 31,280 signals (100.0%)
+                                  453 / 458 pins, all 12,011 registers,
+                                  all 18,816 combinational nodes
+    Toggle rate from vectorless : 4 signals (0.0%)
+    Assumed 0                   : 3 pins (configuration pins)
+    Simulation time in unknown state: 0.8%, mostly X before reset
+
+  Zero toggle rate from simulation:
+    8,013 of 12,011 registers (66.7%) never toggle in this workload.
+    2,418 of 18,816 combinational nodes (12.8%) never toggle.
+  Many FIFO entries are never written: OFIFO and L0 are 64 deep, but a kij
+  pass uses only 36 nij rows. Many upper psum bits also stay constant.
+
+
+4. Power results (100 MHz)
+--------------------------
+                                  Vectorless (20%)   Gate-level sim   Change
+  Total thermal power             564.22 mW          346.78 mW        -217.44 mW (-38.5%)
+    Core dynamic                  224.00 mW          115.83 mW        -108.17 mW (-48.3%)
+    Core static                   120.22 mW          120.00 mW        -0.22 mW
+    I/O                           220.00 mW          110.95 mW        -109.05 mW (-49.6%)
+  Clock domain clk                100.00 MHz         99.99 MHz
+  Average design toggle rate      --                 2.185 Mtransitions/s
+  Power estimation confidence     Low                High
+
+  By block type (block + routing):
+    Clock control (clk)           59.18 mW           59.17 mW   <-- ~51% of core dynamic
+    Register cells                83.91 mW           32.74 mW   (avg toggle 0.45 Mt/s)
+    Combinational cells           71.31 mW           19.43 mW   (avg toggle 3.08 Mt/s)
+    I/O                           222.07 mW          107.90 mW
+
+  By module (block + routing):
+    mac_array                     44.56 mW           16.98 mW
+    ofifo                         47.57 mW           16.89 mW
+    l0                            22.27 mW            8.80 mW
+    SFU                            6.08 mW            1.19 mW
+
+  Supply currents                 VCCINT 342.93 mA   VCCINT 186.14 mA
+                                  VCCIO   24.51 mA   VCCIO   12.60 mA
+
+  Energy for the whole simulated layer (2,048 cycles x 10 ns = 20.48 us):
+    Total     : 346.78 mW x 20.48 us = 7.10 uJ
+    Core dyn. : 115.83 mW x 20.48 us = 2.37 uJ
+
+
+5. Observations
+---------------
+  - The vectorless 20% estimate is pessimistic by 1.6x overall and 1.9x for core
+    dynamic power. Real activity is far lower:
+    - registers average 0.45 Mt/s, not the ~12.5 Mt/s that vectorless assumed
+    - two thirds of the registers never toggle
+    - the array computes only ~19% of the cycles in the course flow, because of
+      the reset before every kij
+  - The global clock network (59.17 mW) is now the single largest part of core
+    dynamic power, about 51%. It costs the same whether the data toggles or not,
+    because every register's clock pin switches every cycle. This makes clock
+    gating or clock enables on idle FIFO entries and PEs the most promising power
+    lever. It also bounds what data-dependent techniques such as zero-skip can save.
+  - Among the modules, the MAC array and OFIFO are about equal (~17 mW each),
+    then L0 (8.8 mW), then the SFU (1.2 mW).
+  - I/O power (110.95 mW) is about a third of the total, and about 69% of it
+    (76.78 mW) is static I/O power. Real data buses hold their values for many
+    cycles, so dynamic I/O power is low.
+
+
+6. Reported results (baseline, gate-level simulation activity)
+--------------------------------------------------------------
+  Total power @ 100 MHz : 346.78 mW (core dynamic 115.83, core static 120.00,
+                          I/O 110.95)
+  Confidence            : High (100% of toggle rates from simulation)
+  Energy per layer      : 7.10 uJ total, 2.37 uJ core dynamic (2,048 cycles, core_tb)
+  Verification          : post-fit netlist passes 16/16 outputs
+
+  The Step 5 requirement (power at 20% input activity) is still met by the
+  vectorless run in baseline_summary.txt. This run is an additional,
+  high-confidence measurement on the real workload. It is the right basis for
+  comparing against the zero-skip build: rerun the same flow in
+  part1/quartus/skipzero/ with set_parameter -name zero_skip 1 and its own
+  corelet.vcd.

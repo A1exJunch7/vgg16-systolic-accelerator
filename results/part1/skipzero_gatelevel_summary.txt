@@ -1,0 +1,128 @@
+ECE 284 Project - Part 1 +alpha: Zero-Skip Power from Gate-Level Simulation
+=============================================================================
+
+Source files   : part1/quartus/skipzero/output_files/corelet.pow.rpt   (this run)
+                 part1/quartus/skipzero/corelet_nativelink_simulation.rpt (ModelSim log)
+Run            : Mon Nov 30 2026. Recompile ending 00:59, ModelSim ending 01:00,
+                 Power Analyzer 01:02 (commit 0df253f)
+Compared with  : part1/quartus/baseline_gatelevel_summary.txt (baseline, same flow)
+                 part1/quartus/skipzero_summary.txt (zero-skip, vectorless)
+
+NOTE (Nov 30, later): output_files/corelet.pow.rpt in skipzero/ now holds the
+pipelined-testbench (core_tb_pipe.v) run, and the project's NativeLink
+testbench file is core_tb_pipe.v. The core_tb gate-level report that this
+summary describes is preserved in commit 3e51e1d. See
+pipelined_gatelevel_summary.txt.
+
+NOTE: this run overwrote the vectorless zero-skip power report in output_files/.
+The vectorless report (592.69 mW) is preserved in git: commit 96df5e1,
+part1/quartus/skipzero/output_files/corelet.pow.rpt. The recompile reproduced
+the same build: 17,548 LEs, 12,075 registers, 104.38 MHz.
+
+
+1. Setup
+--------
+  Identical to the baseline gate-level run except for the netlist:
+    Build           : zero_skip = 1. The map report shows zero_skip = 1 on all 74
+                      parameter tables, and 0 tables show zero_skip = 0.
+    Netlist         : skipzero/simulation/modelsim/corelet.vo
+    Simulator       : ModelSim SE 10.7 via NativeLink, zero-delay, glitch filtering on
+    Testbench       : core_tb.v (10 ns clock), core_gl.v, the three SRAM models
+    VCD             : simulation/modelsim/corelet.vcd (Quartus all-nodes dump
+                      script), entity corelet, 0 ns to end of file
+    Workload        : the same Part 1 layer, 20,480 ns = 2,048 cycles at 100 MHz.
+                      Zero-skip does not change the cycle count.
+
+  REPRODUCIBILITY NOTE (resolved): when this run was built, the .qsf did not set
+  zero_skip; it had been set by temporarily editing corelet.v. As of commit
+  1012228, skipzero/corelet.qsf contains "set_parameter -name zero_skip 1", so a
+  fresh recompile reproduces this build.
+
+
+2. Gate-level functional verification
+-------------------------------------
+  All 16 output feature-map pixels match out.txt ("No error detected",
+  "Project Completed"). The ModelSim run reported 0 errors and 1 warning (the
+  same harmless $dumpfile warning as in the baseline). Zero-skip produces
+  identical results on the post-fit netlist.
+
+
+3. Coverage
+-----------
+  Power estimation confidence: HIGH
+    Toggle rate from simulation : 31,847 signals (100.0%)
+                                  453 pins, all 12,075 registers,
+                                  all 19,319 combinational nodes
+    Toggle rate from vectorless : 4 signals (0.0%)
+    Simulation time in unknown state: 0.8%
+    Registers that never toggle : 8,013 of 12,075 (66.4%). Baseline: 8,013 of 12,011.
+
+
+4. Power results (100 MHz, real-workload activity)
+--------------------------------------------------
+                                  Baseline         Zero-skip        Change
+  Total thermal power             346.78 mW        342.23 mW        -4.55 mW (-1.3%)
+    Core dynamic                  115.83 mW        110.53 mW        -5.30 mW (-4.6%)
+    Core static                   120.00 mW        120.01 mW        +0.01 mW
+    I/O                           110.95 mW        111.68 mW        +0.73 mW (+0.7%)
+  Average design toggle rate      2.185 Mt/s       2.166 Mt/s
+  Power estimation confidence     High             High
+
+  By block type (block + routing):
+    Clock control (clk)           59.17 mW         53.20 mW         -5.97 mW
+    Register cells                32.74 mW         33.76 mW         +1.02 mW
+    Combinational cells           19.43 mW         19.55 mW         +0.12 mW
+    I/O                           107.90 mW        108.16 mW        +0.26 mW
+
+  By module (block + routing):
+    mac_array                     16.98 mW         17.63 mW         +0.65 mW
+    ofifo                         16.89 mW         17.34 mW         +0.45 mW
+    l0                             8.80 mW          9.01 mW         +0.21 mW
+    SFU                            1.19 mW          1.18 mW         -0.01 mW
+
+  Supply currents                 VCCINT 186.14 mA VCCINT 182.34 mA
+                                  VCCIO   12.60 mA VCCIO   12.59 mA
+
+  Energy for the simulated layer (2,048 cycles x 10 ns = 20.48 us):
+                                  Baseline         Zero-skip        Change
+    Total                         7.10 uJ          7.01 uJ          -0.09 uJ (-1.3%)
+    Core dynamic                  2.37 uJ          2.26 uJ          -0.11 uJ (-4.6%)
+
+
+5. Interpretation
+-----------------
+  - With real data, zero-skip gives a small net saving: -4.6% of core dynamic
+    power and -1.3% of total power. The vectorless run showed +5.0%, which was
+    an artifact of random input data (see skipzero_summary.txt, Section 5).
+  - Almost all of the saving is in the clock network (-5.97 mW), not in the
+    MAC logic. The a_q hold is built as a register clock enable. In Cyclone IV,
+    enabled registers can have their LAB-level clock gated when idle, so the
+    model credits less clock-distribution power. Part of this difference may
+    also come from placement and routing, since the two builds are separate fits.
+  - MAC-array logic power is slightly HIGHER (+0.65 mW), despite 83% of MACs
+    being skipped. In this workload:
+    - The array computes only ~19% of cycles in the course flow, so per-cycle
+      MAC activity is a small share of power.
+    - In the baseline, a zero activation already makes the 4x4 product 0. Toggles
+      are saved only on zero/non-zero transitions, which is consistent with the
+      -52% product toggles measured in RTL simulation.
+    - The added flag registers (+64), clock-enable logic and the 64 x 16-bit
+      bypass muxes toggle too, and the two different fits route differently.
+  - Data-independent costs dominate. The clock network (~53-59 mW) plus core
+    static power (120 mW) are about 10x the MAC array's total power (~17 mW). This caps what
+    any activity-reduction technique can save on this FPGA at this utilization.
+  - Cost of zero-skip, from skipzero_summary.txt: +2.2% LEs, +64 registers,
+    Fmax 114.05 -> 104.38 MHz (-8.5%). The energy saving (-4.6% core dynamic)
+    is modest relative to that cost. The pipelined testbench (~78% array
+    utilization) did NOT increase it: -5.66 mW (-3.3%), again almost all in
+    the clock network. See pipelined_gatelevel_summary.txt.
+
+
+6. Reported results (zero-skip, gate-level simulation activity)
+---------------------------------------------------------------
+  Total power @ 100 MHz : 342.23 mW (core dynamic 110.53, core static 120.01,
+                          I/O 111.68)
+  vs. baseline          : -4.55 mW total (-1.3%), -5.30 mW core dynamic (-4.6%)
+  Energy per layer      : 7.01 uJ total, 2.26 uJ core dynamic (2,048 cycles, core_tb)
+  Confidence            : High (100% of toggle rates from simulation)
+  Verification          : post-fit netlist passes 16/16 outputs

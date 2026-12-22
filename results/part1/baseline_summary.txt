@@ -1,0 +1,168 @@
+ECE 284 Project - Part 1, Step 5: FPGA Mapping Summary (Baseline)
+===================================================================
+
+Source reports : part1/quartus/baseline/output_files/corelet.{map,fit,sta,pow}.rpt
+Run            : Sun Nov 29 2026, 22:37-22:42 (one full compile: synthesis -> fit ->
+                 assembler -> power -> timing)
+Project files  : part1/quartus/baseline/corelet.qpf / corelet.qsf
+Constraints    : part1/tb/corelet.sdc
+
+NOTE (Nov 30): output_files/corelet.pow.rpt and .pow.summary now hold the
+gate-level-simulation power run (see baseline_gatelevel_summary.txt). The
+vectorless power reports this summary describes are in git commit 9bc9ae0.
+All other reports (map/fit/sta) are unchanged by that rerun.
+
+
+Requirement checklist (Project Description, Part 1 Step 5)
+-----------------------------------------------------------
+  [x] Map corelet.v (not core.v)       TOP_LEVEL_ENTITY = corelet (SRAMs are not mapped)
+  [x] Target device                    Cyclone IV GX EP4CGX150DF31I7AD
+  [x] Quartus Prime 19.1               19.1.0 Build 670 SJ Lite Edition
+  [x] Synthesis + placement/route      Analysis & Synthesis, Fitter, Assembler all successful
+  [x] Frequency at the slow corner     Fmax = 114.05 MHz (Slow 1200mV 100C)       -> Section 3
+  [x] Power at 20% input activity      564.22 mW total @ 100 MHz, 20% input I/O   -> Section 4
+  [x] Report final frequency + power   Section 6
+
+  Part 3 also asks for frequency, power and accuracy in the presentation summary.
+  Section 6 lists frequency and power. Accuracy comes from Step 1: 92.27% CIFAR-10,
+  4-bit W / 4-bit A.
+
+
+1. Setup
+--------
+  Device          : EP4CGX150DF31I7AD. This is an industrial-grade (I7) part, so the
+                    slow corner is 1200 mV / 100 C junction.
+  Top level       : corelet. The psum and activation/weight SRAMs stay in core.v.
+  RTL             : part1/rtl/*.v (Verilog-2001), current main branch
+                    - zero_skip = 0 (default; zero-skip PE gating is not built)
+                    - The auto-drain / weight-reload logic from the pipelined-control
+                      work is in the RTL and synthesized. It is controlled by
+                      inst[5] at run time, so it is not a separate build.
+  Clock           : create_clock -name clk -period 10.000 [get_ports clk]  (100 MHz)
+                    Clock uncertainty is derived automatically.
+  Virtual pins    : auto_wr, auto_addr[10:0] (12 pins). These ports only drive the
+                    psum SRAM address/write logic in core.v. Without them the design
+                    needs 464 general I/O, which does not fit the device. Every other
+                    port stays a physical pin, so I/O power is still measured.
+  Power settings  : Default input I/O toggle rate = 20% (Quartus default 12.5%)
+                    Vectorless estimation for internal nodes; no simulation (VCD) input
+
+
+2. Flow status
+--------------
+  Analysis & Synthesis : Successful
+  Fitter (place/route) : Successful
+  Assembler            : Successful (corelet.sof generated)
+  Power Analyzer       : Successful
+  Timing Analyzer      : Successful (SDC read; all setup/hold/pulse-width slacks >= 0)
+
+
+3. Frequency
+------------
+  Model                 Fmax         Setup slack @ 10 ns   Hold slack
+  Slow 1200mV 100C      114.05 MHz   +1.232 ns             +0.396 ns   <-- reported
+  Slow 1200mV -40C      127.88 MHz   +2.180 ns             +0.327 ns
+  Fast 1200mV -40C      (n/a)        +5.739 ns             +0.168 ns
+
+  The 100 MHz constraint is met at every corner with a total negative slack of 0.
+
+  Critical path (slow 100C, data delay 8.65 ns):
+    mac_array|mac_row[8]|mac_tile[col 5]|b_q[1]
+      -> ofifo|fifo_depth64[col 4]|q39[14]
+  The path starts at a bottom-row PE weight register (b_q) and ends at an OFIFO
+  storage register. The PE multiply/add logic and the OFIFO write path are in the
+  same register-to-register stage.
+
+  Note: the Fitter is timing-driven. Once the 10 ns target is met it stops pushing
+  for more speed, so Fmax ends up modestly above the constraint. An earlier
+  unconstrained run, on the pre-merge RTL, reached 129.53 MHz. That number is not
+  comparable to this one.
+
+
+4. Power (100 MHz clock, 20% input I/O toggle rate, vectorless)
+---------------------------------------------------------------
+  Total thermal power dissipation   : 564.22 mW
+    Core dynamic                    : 224.00 mW   (all on clock domain clk @ 100 MHz)
+    Core static                     : 120.22 mW
+    I/O                             : 220.00 mW
+  Power estimation confidence       : Low (vectorless; no simulation toggle data)
+
+  Breakdown by block type (total = block + routing):
+    Register cells        :  83.91 mW
+    Combinational cells   :  71.31 mW
+    Clock control (clk)   :  59.18 mW   (global clock network, 200 Mtransitions/s)
+    I/O                   : 222.07 mW   (150.56 mW static + 61.90 dynamic + 9.60 routing)
+
+  Breakdown by module (block + routing; static core power not split by module):
+    ofifo     :  47.57 mW
+    mac_array :  44.56 mW
+    l0        :  22.27 mW
+    SFU       :   6.08 mW
+
+  Supply currents: VCCINT 342.93 mA, VCCIO 24.51 mA, VCCA 33.85 mA, VCCD_PLL 5.48 mA
+
+  How the 20% activity was applied:
+  - Every connected input pin (reset, inst[0..3,5,6,33], xmem_q, pmem_q) was set to
+    20 Mtransitions/s, which is 20% of the 100 MHz clock ("Default assignment").
+  - Outputs and internal nodes were propagated by vectorless estimation:
+    pmem_d averages 29.6 Mt/s, sfp_out 12.1 Mt/s, ofifo_valid 111.4 Mt/s.
+  - 27 inst bits show "Assumed 0". These are inst[7..32], the SRAM control fields
+    that core.v decodes and corelet never reads (no fanout), plus inst[4]
+    (relu_bypass). relu_bypass only feeds a combinational path to sfp_out, so it
+    has no clock domain. Neither case affects core logic power. The other 3
+    assumed-0 pins are configuration pins.
+
+  Caveats:
+  - reset is also toggled at 20%, which is pessimistic. In real operation it is
+    almost static, and it fans out to all ~12k registers. Setting a 0% toggle rate
+    on reset (Assignment Editor: Power Toggle Rate) would give a more realistic
+    estimate. It was left at the default here so the run matches the stated 20%
+    input-activity requirement.
+  - For higher confidence, feed a gate-level simulation VCD to the Power Analyzer.
+    This is optional and not required by Step 5.
+
+
+5. Resource utilization (after place and route)
+-----------------------------------------------
+  Total logic elements      : 17,163 / 149,760  (11%)
+    Combinational functions : 12,107 / 149,760  (8%)
+    Dedicated registers     : 12,011 / 149,760  (8%)
+  Pins (physical)           :    453 / 508      (89%)
+  Virtual pins              :     12
+  Memory bits (M9K)         :      0 / 6,635,520 (0%)
+  Embedded 9-bit multipliers:      0 / 720      (0%)
+  PLLs                      :      0 / 8
+
+  Breakdown by entity (logic cells / dedicated registers):
+    corelet (top-level glue)  :  1,430 /     11
+    ofifo  (8 x depth-64)     :  8,893 /  8,255   (~52% of logic)
+    mac_array (8 x 8 PEs)     :  3,594 /  1,448
+    l0     (8 x depth-64)     :  3,134 /  2,168
+    SFU                       :    258 /    129
+
+  Physical pins = clk(1) + reset(1) + inst(34) + xmem_q(32) + pmem_q(128)
+                  + pmem_d(128) + ofifo_valid(1) + sfp_out(128) = 453
+
+  Notes:
+  - No M9K block RAM is used. The FIFOs are built from logic-element registers
+    plus read multiplexers, so the OFIFO alone is about half the logic.
+  - No DSP multipliers are inferred. The 4x4-bit MACs are built from LUTs.
+  - The pre-fit synthesis estimate is 22,515 LEs. After register packing, the
+    fitter used 17,163 LEs.
+
+
+6. Reported results (for the report / presentation)
+---------------------------------------------------
+  Fmax (slow 1200mV 100C corner) : 114.05 MHz   (100 MHz constraint met, +1.232 ns slack)
+  Total power @ 100 MHz, 20% in  : 564.22 mW    (core dynamic 224.00, core static 120.22,
+                                                 I/O 220.00)
+  Area                           : 17,163 LEs (11%), 12,011 registers,
+                                   453 physical pins + 12 virtual, 0 M9K, 0 DSP
+
+  Derived figures (8x8 = 64 MACs, assuming every PE is busy every cycle):
+    Peak throughput @ Fmax       : 7.30 GMAC/s  (64 x 114.05 MHz)
+    Peak throughput @ 100 MHz    : 6.40 GMAC/s
+    Core dynamic energy / cycle  : 2.24 nJ      (224.00 mW / 100 MHz)
+    Core dynamic energy / MAC    : ~35 pJ       (2.24 nJ / 64)
+    Efficiency @ 100 MHz         : 11.3 GMAC/s/W total power
+                                   18.6 GMAC/s/W core only (dynamic + static)

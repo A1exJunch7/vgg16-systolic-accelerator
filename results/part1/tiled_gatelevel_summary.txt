@@ -1,0 +1,187 @@
+ECE 284 Project - Part 1 +alpha: Tiled 32x32 Layer, Power from Gate-Level Simulation
+======================================================================================
+
+Source files   : part1/quartus/baseline/output_files/corelet.pow.rpt   (this run)
+                 part1/quartus/baseline/simulation/modelsim/msim_transcript
+                 part1/quartus/baseline/simulation/modelsim/corelet_run_msim_gate_verilog.do
+Run            : Mon Nov 30 2026. ModelSim run ended 12:24; Power Analyzer 12:27
+                 (commit 3661550)
+Compared with  : baseline_gatelevel_summary.txt  (core_tb.v, same netlist)
+                 pipelined_gatelevel_summary.txt (core_tb_pipe.v, same netlist)
+
+NOTE: this run overwrote the pipelined-testbench gate-level power report in
+baseline/output_files/. That report (418.57 mW) is preserved in git at commit
+e86a221. The baseline project's NativeLink testbench file is now core_tb_tile.v.
+The zero-skip project (skipzero/) was not rerun and still holds its pipelined
+report.
+
+NOTE: the tiled stimulus files replaced the 8x8-layer files in
+baseline/simulation/modelsim/ (activation_tile0.txt and
+weight_itile0_otile0_kij*.txt now hold tiled data, and out.txt was removed).
+To rerun core_tb.v or core_tb_pipe.v gate-level from this project, copy the
+files from part1/model/text back in first.
+
+
+1. Setup
+--------
+  Design          : baseline corelet (zero_skip = 0). Same netlist, SDC, virtual
+                    pins and Power Analyzer settings as the core_tb and pipelined
+                    gate-level runs (no recompile): 17,163 LEs, Fmax 114.05 MHz
+  Netlist         : simulation/modelsim/corelet.vo
+  Simulator       : ModelSim SE 10.7 via NativeLink, zero-delay, glitch filtering on
+  Testbench       : part1/tb/core_tb_tile.v, changed for Quartus (commit 5c087fb):
+                    - 10 ns clock (#5 half-period), matching the 100 MHz SDC
+                    - module renamed to core_tb, so the Quartus VCD script's
+                      hierarchy core_tb/core_instance/corelet_instance matches
+                    + core_gl.v and the three SRAM models, as before
+  Stimulus        : part1/model/text_tile (identical to the copies in
+                    simulation/modelsim/): activation_tile0..3, 144 weight files
+                    weight_itile{0..3}_otile{0..3}_kij{0..8}, acc_address.txt
+                    (16 x 36 addresses), out_otile0..3
+  Workload        : the 32x32 tiled layer, 4 input tiles x 4 output tiles of 8
+                    channels each. Control is the course flow (same as core_tb.v),
+                    NOT pipelined: for every (otile, itile) pair the testbench
+                    resets, reloads the 36 activations, and then runs 9 kij passes,
+                    each with its own reset, weight SRAM write, L0 fill, weight
+                    load, L0 fill, execute and OFIFO read. Then for each otile it
+                    accumulates 36 psums per output pixel (4 itiles x 9 kij) with
+                    ReLU and writes back both the raw sum and the ReLU result.
+  Power input     : simulation/modelsim/corelet.vcd (Quartus all-nodes dump),
+                    entity corelet, 0 ns to end of file
+  Sim length      : 310,070 ns = 31,007 cycles at 100 MHz ($finish time)
+
+
+2. Verification
+---------------
+  - 64/64 output pixels match (4 output tiles x 16 pixels, out_otile0..3.txt):
+      ############ No error detected ##############
+      ########### Project Completed !! ############
+  - ModelSim: 0 errors, 1 warning. The warning is harmless: core_tb_tile.v's
+    own $dumpfile was ignored because the Quartus VCD script had already opened
+    corelet.vcd.
+  - The same result as the RTL simulation log (part1/tiled_verification_result.txt).
+
+
+3. Cycle breakdown
+------------------
+  The testbench doesn't print cycle counts. These come from counting its
+  clock ticks, and the total matches the $finish time exactly.
+
+    Per kij pass                        189 cycles (same as core_tb.v)
+      reset 13, weight SRAM write 9, weight L0 fill 10, weight load 8,
+      idle 11, activation L0 fill 38, execute 37, drain wait 26, OFIFO read 37
+    Per (otile, itile) pair           1,751 = reset 13 + activation write 37
+                                              + 9 x 189
+    Per otile, compute                7,004 = 4 x 1,751
+    Per otile, accumulation             745 = 16 pixels x 44 + 41 (extra
+                                              loop iteration for the last check)
+    Total                            31,007 = 4 x (7,004 + 745) + 11 tail cycles
+
+  Array busy (load + execute)       6,336 cycles = 144 passes x 44, 20.4% of the
+                                    run (core_tb.v: 19%)
+  Work                              331,776 MACs (16 tile pairs x 9 kij x 36 nij
+                                    x 64 PEs), 16x the 8x8 layer's 20,736
+  Cycles vs. core_tb.v              31,007 vs. 2,048: 15.1x the cycles for 16x
+                                    the work
+
+
+4. Coverage
+-----------
+  Power estimation confidence: HIGH ("user provided sufficient toggle rate data")
+
+                                    Tiled              core_tb (for reference)
+    Toggle rate from simulation     31,280 (100.0%)    31,280 (100.0%)
+      pins / registers / comb.      453 / 12,011 / 18,816 (98.9% / 100% / 100%)
+    Toggle rate from vectorless     4 signals (0.0%)   4 signals (0.0%)
+    Assumed 0                       3 pins (configuration pins)
+    Registers that never toggle     7,827 (65.2%)      8,013 (66.7%)
+    Comb. nodes that never toggle   2,082 (11.1%)      2,418 (12.8%)
+    Sim time in unknown state       0.2%               0.8%
+
+  The share of time in the unknown state is lower than in core_tb because the
+  initial X period before the first reset is a smaller part of a 15x longer run.
+
+
+5. Power results (100 MHz)
+--------------------------
+                              Tiled        core_tb      Pipelined    Tiled vs. core_tb
+  Total thermal power         331.36 mW    346.78 mW    418.57 mW    -15.42 mW (-4.4%)
+    Core dynamic              111.87 mW    115.83 mW    170.52 mW    -3.96 mW (-3.4%)
+    Core static               119.96 mW    120.00 mW    120.12 mW    -0.04 mW
+    I/O                        99.52 mW    110.95 mW    127.93 mW    -11.43 mW (-10.3%)
+  Clock domain clk            100.01 MHz   99.99 MHz    100.00 MHz
+  Average toggle rate         1.991 Mt/s   2.185 Mt/s   5.887 Mt/s
+
+  By block type (block + routing):
+    Clock control (clk)       59.18 mW     59.17 mW     59.18 mW   <-- 53% of core dynamic
+    Register cells            32.71 mW     32.74 mW     48.24 mW   (avg toggle 0.446 Mt/s)
+    Combinational cells       18.67 mW     19.43 mW     55.68 mW   (avg toggle 2.889 Mt/s)
+    I/O                       93.29 mW    107.90 mW    127.81 mW
+
+  By module (block + routing):
+    mac_array                 16.57 mW     16.98 mW     31.94 mW
+    ofifo                     17.07 mW     16.89 mW     26.70 mW
+    l0                         8.97 mW      8.80 mW     16.49 mW
+    SFU                        0.59 mW      1.19 mW      2.34 mW
+
+  Supply currents             VCCINT 176.60 mA / VCCIO 11.36 mA
+                              (core_tb: 186.14 / 12.60 mA)
+
+
+6. Energy
+---------
+  Energy = average power x simulated time (whole run, including SRAM loading),
+  31,007 cycles x 10 ns = 310.07 us.
+
+    Total          : 331.36 mW x 310.07 us = 102.74 uJ
+    Core dynamic   : 111.87 mW x 310.07 us =  34.69 uJ
+    Core static    : 119.96 mW x 310.07 us =  37.20 uJ
+    I/O            :  99.52 mW x 310.07 us =  30.86 uJ
+
+  Per output tile (1/4 of the run): 25.69 uJ total, 8.67 uJ core dynamic
+
+  Per MAC (whole run, including loading and accumulation):
+                              Tiled        core_tb (8x8 layer)
+    Total energy / MAC        310 pJ       342 pJ
+    Core dynamic / MAC        105 pJ       114 pJ
+
+  These per-MAC figures cover the whole workload, so they're about 3x the
+  ~35 pJ peak figure in baseline_summary.txt, which assumes the array computes
+  every cycle.
+
+
+7. Interpretation
+-----------------
+  - The tiled layer is the same control flow repeated 16 times, so its average
+    power is close to core_tb's (-4.4% total). Module power is nearly
+    identical: the array, OFIFO and L0 do the same thing every kij pass, and
+    the clock network (59.18 mW, 53% of core dynamic) is the same fixed cost.
+  - I/O power is 10% lower, and that accounts for most of the total
+    difference. The likely cause is lower output-pin activity: sfp_out changes
+    once per output pixel, about every 47 accumulation cycles here vs. every
+    ~18 in core_tb, because each pixel sums 36 psums instead of 9. (Signal
+    activity reporting is off, so this can't be confirmed per pin.)
+  - SFU power halves (0.59 vs. 1.19 mW) because each output pixel accumulates
+    over 36 psums instead of 9, so the accumulator and ReLU outputs change
+    state less often per cycle.
+  - Energy per MAC is ~10% lower than core_tb's (310 vs. 342 pJ total), because
+    the one-time setup (initial X/reset period, pipeline fill) is spread over
+    16x the work. Energy still scales almost linearly with work: 102.74 uJ vs.
+    16 x 7.10 = 113.6 uJ.
+  - Like core_tb, the array is busy only ~20% of the time, so more than half
+    the energy is fixed clock and static power paid during resets and idle
+    cycles. The tile loop runs the same 189-cycle kij pass that pipelined
+    control cut to ~54 cycles on the 8x8 layer (-56% energy), so a pipelined
+    tiled testbench should give a similar saving. It has not been simulated.
+  - Zero-skip was not run on the tiled layer.
+
+
+8. Reported results (tiled 32x32 layer, baseline build, gate-level simulation activity)
+---------------------------------------------------------------------------------------
+  Total power @ 100 MHz : 331.36 mW (core dynamic 111.87, core static 119.96,
+                          I/O 99.52)
+  Confidence            : High (100% of toggle rates from simulation)
+  Cycles                : 31,007 (course-flow control, not pipelined)
+  Energy per layer      : 102.74 uJ total, 34.69 uJ core dynamic
+                          (310 pJ / 105 pJ per MAC over 331,776 MACs)
+  Verification          : post-fit netlist passes 64/64 outputs (4 otiles x 16)

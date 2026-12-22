@@ -1,0 +1,146 @@
+ECE 284 Project - Part 1 +alpha: Pipelined Control, Power from Gate-Level Simulation
+======================================================================================
+
+Covers two runs with the pipelined testbench (core_tb_pipe.v), one on each build:
+  Baseline   : part1/quartus/baseline/output_files/corelet.pow.rpt  (commit e86a221)
+  Zero-skip  : part1/quartus/skipzero/output_files/corelet.pow.rpt  (commit 1012228)
+Compared with the course-flow testbench (core_tb.v) runs on the same netlists:
+  part1/quartus/baseline_gatelevel_summary.txt, skipzero_gatelevel_summary.txt
+
+NOTE (Nov 30, later): baseline/output_files/corelet.pow.rpt now holds the tiled
+testbench (core_tb_tile.v) run, and the baseline project's NativeLink testbench
+file is core_tb_tile.v. The pipelined baseline report described here is
+preserved in commit e86a221. See tiled_gatelevel_summary.txt. The skipzero/
+report is unchanged.
+
+NOTE: these runs overwrote the core_tb gate-level power reports in output_files/.
+Those reports (baseline 346.78 mW, zero-skip 342.23 mW) are preserved in git at
+commit 3e51e1d. Both projects are currently set to use core_tb_pipe.v as the
+NativeLink testbench file.
+
+
+1. Setup
+--------
+  Netlists        : unchanged from the core_tb gate-level runs (no recompile).
+                    corelet.vo, the VCD dump script and the fit reports are identical.
+                    Baseline  : zero_skip = 0, 17,163 LEs, Fmax 114.05 MHz
+                    Zero-skip : zero_skip = 1, 17,548 LEs, Fmax 104.38 MHz
+                    (skipzero/corelet.qsf now has "set_parameter -name zero_skip 1")
+  Testbench       : part1/tb/core_tb_pipe.v, changed in place (commit 3e51e1d):
+                    - 10 ns clock (tick task #5), matching the 100 MHz SDC
+                    - module renamed to core_tb, so the Quartus VCD script's
+                      hierarchy core_tb/core_instance/corelet_instance matches
+                    + core_gl.v and the three SRAM models, as before
+  What it does    : one reset at the start; all 9 kij weight sets preloaded;
+                    one continuous 396-word SRAM -> L0 stream read 2 cycles
+                    behind the writes; OFIFO auto-drain (inst[5] = 1) writes
+                    psums at an internal address counter; accumulation without
+                    per-pixel resets
+  Simulator       : ModelSim SE 10.7 via NativeLink, zero-delay, glitch filtering on
+  Power input     : simulation/modelsim/corelet.vcd (Quartus all-nodes dump),
+                    entity corelet, 0 ns to end of file. Settings unchanged.
+  Sim length      : 7,390 ns = 739 cycles at 100 MHz, for both builds.
+                    core_tb took 20,480 ns = 2,048 cycles.
+
+
+2. Verification (both builds)
+-----------------------------
+  - 16/16 output pixels match out.txt ("No error detected", "Project Completed")
+  - 0 errors, 0 warnings in ModelSim
+  - Cycle report, identical to RTL simulation:
+      CYCLES (after reset): load SRAMs 108 | stream+drain 417 | accumulate 192 | total 717
+  - Auto-drain works on the post-fit netlist. The virtual-pin ports auto_wr and
+    auto_addr are present in corelet.vo and drive the psum SRAM in core_gl.v.
+
+
+3. Coverage (both builds)
+-------------------------
+  Power estimation confidence: HIGH
+                                    Baseline           Zero-skip
+    Toggle rate from simulation     31,254 (99.9%)     31,821 (99.9%)
+      registers / combinational     100% / 100%        100% / 100%
+      pins                          427 / 458 (93.2%)  427 / 458 (93.2%)
+    Assumed 0 (pins)                29                 29
+    Registers that never toggle     2,279 (19.0%)      2,279 (18.9%)
+    Sim time in unknown state       0.8%               0.9%
+
+  The 29 assumed-0 pins are the 3 configuration pins plus 26 inputs that the
+  core_tb runs did read from simulation. The count of 26 matches inst[7..32],
+  the SRAM control bits that corelet does not read. Signal-activity reporting
+  is off in the .qsf, so the pins can't be listed to confirm this. Either way,
+  inputs with no fanout do not affect core power.
+
+
+4. Power results (100 MHz)
+--------------------------
+                              Baseline     Zero-skip    Zero-skip change
+  Total thermal power         418.57 mW    413.41 mW    -5.16 mW (-1.2%)
+    Core dynamic              170.52 mW    164.86 mW    -5.66 mW (-3.3%)
+    Core static               120.12 mW    120.13 mW    +0.01 mW
+    I/O                       127.93 mW    128.42 mW    +0.49 mW (+0.4%)
+  Clock domain clk            100.00 MHz   100.00 MHz
+  Average toggle rate         5.887 Mt/s   5.823 Mt/s
+
+  By block type (block + routing):
+    Clock control (clk)       59.18 mW     53.22 mW     -5.96 mW
+    Register cells            48.24 mW     49.00 mW     +0.76 mW
+    Combinational cells       55.68 mW     55.94 mW     +0.26 mW
+    I/O                       127.81 mW    127.59 mW    -0.22 mW
+
+  By module (block + routing):
+    mac_array                 31.94 mW     32.54 mW     +0.60 mW
+    ofifo                     26.70 mW     27.61 mW     +0.91 mW
+    l0                        16.49 mW     16.49 mW      0.00 mW
+    SFU                        2.34 mW      2.32 mW     -0.02 mW
+
+  Supply currents             VCCINT 243.31 mA / VCCIO 13.65 mA (baseline)
+                              VCCINT 238.99 mA / VCCIO 13.66 mA (zero-skip)
+
+
+5. Energy per layer: all four gate-level runs
+---------------------------------------------
+  Energy = average power x simulated time (whole run, including SRAM loading).
+
+                          Cycles   Avg total   Total energy   Core dyn. energy
+  core_tb,   baseline     2,048    346.78 mW   7.10 uJ        2.37 uJ
+  core_tb,   zero-skip    2,048    342.23 mW   7.01 uJ        2.26 uJ
+  pipelined, baseline       739    418.57 mW   3.09 uJ        1.26 uJ
+  pipelined, zero-skip      739    413.41 mW   3.06 uJ        1.22 uJ
+
+  Pipelined vs. course flow (baseline build): -56.4% total energy,
+                                              -46.9% core dynamic energy
+  Pipelined + zero-skip vs. course-flow baseline: -57.0% total energy,
+                                                  -48.6% core dynamic energy
+  Zero-skip vs. no zero-skip, pipelined: -1.2% total energy, -3.3% core dynamic
+
+
+6. Interpretation
+-----------------
+  - Pipelined control is the big win. Average power rises 21% (346.78 ->
+    418.57 mW) because the array and FIFOs are busy most of the time: only 19%
+    of registers never toggle, vs. 67% in the course flow. The layer finishes in
+    2.77x fewer cycles, though, so energy per layer falls by more than half.
+    The fixed costs (core static ~120 mW and the clock network ~59 mW) are paid
+    for 739 cycles instead of 2,048. Those fixed costs are over half of total
+    power in both flows.
+  - Zero-skip's saving did NOT grow with array utilization: -5.66 mW (-3.3%)
+    here vs. -5.30 mW (-4.6%) in the course flow. In both cases almost all of
+    the saving is in the clock network (about -6 mW). The MAC array and OFIFO
+    are slightly higher with zero-skip, and the absolute saving is nearly the
+    same in both workloads. So the saving behaves like a fixed clock-distribution
+    effect of the a_q clock enables (and/or the different fit), not like
+    skipped-MAC switching. On this FPGA, the 4-bit LUT multipliers are too
+    cheap for zero-skip's toggle reduction (-52% product toggles in RTL
+    simulation) to outweigh the added flags, enables and bypass muxes.
+  - Combined: pipelined control + zero-skip uses 3.06 uJ per layer vs. 7.10 uJ
+    for the course-flow baseline (-57%). Almost all of the improvement comes
+    from pipelined control.
+
+
+7. Reported results (pipelined control, gate-level simulation activity)
+-----------------------------------------------------------------------
+  Baseline build  : 418.57 mW @ 100 MHz (core dynamic 170.52); 739 cycles;
+                    3.09 uJ per layer (1.26 uJ core dynamic); 16/16 outputs match
+  Zero-skip build : 413.41 mW @ 100 MHz (core dynamic 164.86); 739 cycles;
+                    3.06 uJ per layer (1.22 uJ core dynamic); 16/16 outputs match
+  Confidence      : High for both (99.9% of signals from simulation)
