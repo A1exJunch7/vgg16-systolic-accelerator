@@ -4,12 +4,12 @@ A 4-bit, weight-stationary 2D systolic array that runs a quantized VGG16 convolu
 
 > **Team project.** This was built by a team of six for ECE 284 at UC San Diego. This repository is a showcase version: the results below are the team's, and my own part is described in the next section.
 
-## My contribution: differential frame processing (Part 2)
+## My contribution: RTL and verification for differential frame processing (Part 2)
 
 I worked on Part 2 with a teammate. My work moved it from a small random-data setup to the full 8-channel, 16×16 input frames:
 
+- **RTL scaling** ([`core.v`](part2/rtl/core.v), [`corelet.sv`](part2/rtl/corelet.sv)): extended the Part 2 RTL from 6×6 to 18×18 padded frames (324 positions), with larger activation and partial-sum memories and a wider address and instruction format.
 - **Stimulus, golden model and analysis** ([`part2/tb/gen_real_p2.py`](part2/tb/gen_real_p2.py)): splits the 8-bit base frame into nibbles, computes saturated 4-bit frame deltas, writes the bit-exact expected outputs, and measures the error caused by saturation.
-- **Scaling the design to 324 positions per frame**: larger activation and partial-sum memories, a wider address and instruction format, and the matching changes in [`core.v`](part2/rtl/core.v) and [`corelet.sv`](part2/rtl/corelet.sv).
 - **Testbench and one-command flow**: updated the testbench to stream each frame in 9 chunks of 36 positions, and updated the run script.
 
 **Result:** 1024 / 1024 outputs match the golden model, using 45 activation passes instead of 72.
